@@ -1,291 +1,143 @@
-# Ansible 3-Node Lab on CentOS Using Docker
+# 3-Node Ansible Lab with Docker
 
-This project creates a portable 3-node Ansible lab environment on a CentOS/RHEL-compatible virtual machine running on VMware.
+A portable Ansible practice environment that creates a 3-node lab on a single CentOS Stream 9 virtual machine.
 
-The VMware CentOS VM acts as the Ansible Control Node, while two CentOS Stream 9 Docker containers act as Ansible Managed Nodes.
-
-The Linux user who runs the setup script is automatically used as the Ansible user on the control node and is also created inside both managed-node containers.
-
----
+The lab is designed to run on a VMware-based CentOS VM and does not depend on a specific laptop, hostname, username, or IP address.
 
 ## Architecture
 
 ```text
-                         VMware
-                            |
-                   +--------v---------+
-                   |   CentOS VM      |
-                   |                  |
-                   |  <current user>  |
-                   |                  |
-                   | Ansible Control  |
-                   |      Node        |
-                   |                  |
-                   |  Docker Engine   |
-                   +--------+---------+
-                            |
-                      Docker Network
-                      ansible-lab-net
-                            |
-                 +----------+----------+
-                 |                     |
-          +------v------+       +------v------+
-          |   worker1   |       |   worker2   |
-          |             |       |             |
-          | CentOS      |       | CentOS      |
-          | Stream 9    |       | Stream 9    |
-          |             |       |             |
-          | SSH Server  |       | SSH Server  |
-          |             |       |             |
-          | <same user> |       | <same user> |
-          +-------------+       +-------------+
+                    VMware
+                      │
+                      ▼
+             ┌─────────────────┐
+             │ CentOS Stream 9 │
+             │   Control Node  │
+             │                 │
+             │ Ansible         │
+             │ Docker Engine   │
+             └────────┬────────┘
+                      │
+              Docker Network
+             ansible-lab-net
+                 │       │
+          ┌──────┘       └──────┐
+          ▼                     ▼
+   ┌─────────────┐       ┌─────────────┐
+   │   worker1   │       │   worker2   │
+   │ CentOS 9    │       │ CentOS 9    │
+   │ SSH         │       │ SSH         │
+   │ Python      │       │ Python      │
+   └─────────────┘       └─────────────┘
 ```
 
----
+## Features
 
-## Example
-
-If the setup script is executed by:
-
-```text
-nawab
-```
-
-The resulting architecture is:
-
-```text
-VMware CentOS VM
-|
-└── nawab
-    |
-    ├── Ansible Control Node
-    |
-    ├── worker1
-    |   └── nawab
-    |
-    └── worker2
-        └── nawab
-```
-
-The same username is used throughout the lab.
-
-The user's UID and GID are also preserved inside both Docker containers.
-
----
-
-# Components
-
-| Node             | Purpose              | Platform                         |
-| ---------------- | -------------------- | -------------------------------- |
-| VMware CentOS VM | Ansible Control Node | CentOS/RHEL-compatible           |
-| worker1          | Ansible Managed Node | CentOS Stream 9 Docker Container |
-| worker2          | Ansible Managed Node | CentOS Stream 9 Docker Container |
-
----
-
-# Features
-
-The setup script automatically:
-
-* Detects the current Linux user.
-* Detects the user's UID and GID.
-* Detects the user's home directory.
-* Uses the current user as the Ansible control-node user.
-* Creates the same user inside both worker containers.
-* Preserves the user's UID and GID inside the containers.
-* Installs Docker if required.
-* Enables and starts Docker.
-* Adds the current user to the Docker group.
-* Installs Ansible.
+* Uses the current Linux user automatically.
+* Requires only sudo privileges.
+* Installs Ansible automatically.
+* Installs Docker Engine when required.
 * Creates a dedicated Docker network.
-* Builds a CentOS Stream 9 worker image.
-* Creates two CentOS worker containers.
-* Configures SSH on both worker containers.
-* Generates an SSH key for Ansible.
-* Configures SSH key-based authentication.
-* Creates the Ansible inventory automatically.
-* Creates the Ansible configuration automatically.
-* Creates a test Ansible playbook.
-* Tests connectivity using the Ansible `ping` module.
-* Runs a test playbook automatically.
+* Creates two CentOS Stream 9 worker containers.
+* Creates the current user inside both workers.
+* Configures passwordless sudo for the Ansible user.
+* Generates a dedicated Ed25519 SSH key.
+* Configures SSH public-key authentication.
+* Dynamically discovers worker IP addresses.
+* Generates the Ansible inventory automatically.
+* Tests SSH connectivity.
+* Tests Ansible connectivity.
+* Creates and runs an Ansible test playbook.
+* Can safely be run again after the initial setup.
 
-The setup does not depend on:
+## Requirements
 
-* A hard-coded username
-* A hard-coded home directory
-* The VMware VM IP address
-* Docker container IP addresses
+The host machine should have:
 
-Docker container names are used for communication between the Ansible control node and managed nodes.
-
----
-
-# Prerequisites
-
-The following are required:
-
-* VMware Workstation, VMware Fusion, or VMware ESXi
-* CentOS Stream 9 or compatible RHEL 9-based VM
+* CentOS Stream 9
+* sudo privileges
 * Internet connectivity
-* A Linux user with `sudo` privileges
-* Minimum 2 GB RAM recommended
-* Minimum 10 GB free disk space
+* VMware or another virtualization platform
 
-The user running the script must have sudo privileges.
+The script should be run as a normal user with sudo access.
 
----
+Do **not** run the script as root.
 
-# Installation
+## Installation
 
 Clone the repository:
 
 ```bash
 git clone <YOUR_GITHUB_REPOSITORY_URL>
-```
-
-Change to the repository directory:
-
-```bash
 cd ansible-3-node-docker-lab
 ```
 
-Make the setup script executable:
+Make the script executable:
 
 ```bash
 chmod +x setup-ansible-lab.sh
 ```
 
-Run the setup script:
+Validate the Bash syntax:
+
+```bash
+bash -n setup-ansible-lab.sh
+```
+
+No output means the syntax check passed.
+
+Run the setup:
 
 ```bash
 ./setup-ansible-lab.sh
 ```
 
-The script may request the user's sudo password during installation.
+The script automatically uses the currently logged-in user as the Ansible user.
 
----
-
-# What Happens During Setup
-
-The script automatically detects the user running the setup.
-
-For example:
+For example, if the current user is:
 
 ```text
-Current User: nawab
-UID: 1000
-GID: 1000
-Home: /home/nawab
+devops
 ```
 
-The lab directory is created at:
+then `devops` will be configured as the Ansible user on both worker containers.
 
-```text
-/home/nawab/ansible-lab
+## Verify the Lab
+
+Check the containers:
+
+```bash
+sudo docker ps
 ```
 
-The control node is the VMware CentOS VM.
-
-The managed nodes are:
+You should see:
 
 ```text
 worker1
 worker2
 ```
 
-The same user is created inside both worker containers.
-
----
-
-# User Mapping
-
-The setup uses the same username across the entire lab.
-
-For example:
-
-```text
-Host:
-  User = nawab
-  UID  = 1000
-  GID  = 1000
-
-worker1:
-  User = nawab
-  UID  = 1000
-  GID  = 1000
-
-worker2:
-  User = nawab
-  UID  = 1000
-  GID  = 1000
-```
-
-This means Ansible connects to the managed nodes as:
-
-```text
-nawab
-```
-
-Ansible does not use a hard-coded `ansible` user.
-
----
-
-# SSH Authentication
-
-The setup script automatically generates an Ed25519 SSH key:
-
-```text
-~/.ssh/ansible_lab_ed25519
-```
-
-The public key is installed into:
-
-```text
-/home/<current-user>/.ssh/authorized_keys
-```
-
-on both worker containers.
-
-Ansible then connects using SSH key-based authentication.
-
-Password-based SSH authentication is not required for Ansible operations.
-
----
-
-# Resulting Lab Structure
-
-After successful execution, the following structure is created:
-
-```text
-/home/<user>/
-├── .ssh/
-│   └── ansible_lab_ed25519
-│
-└── ansible-lab/
-    ├── Dockerfile
-    ├── ansible.cfg
-    ├── inventory
-    └── playbooks/
-        └── test-lab.yml
-```
-
----
-
-# Verify Ansible Connectivity
-
-Change to the lab directory:
+Check the Docker network:
 
 ```bash
-cd ~/ansible-lab
+sudo docker network inspect ansible-lab-net
 ```
 
-Test connectivity:
+Check the generated inventory:
 
 ```bash
-ansible workers -m ping
+cat ~/ansible-lab/inventory
 ```
 
-Expected:
+## Test Ansible
+
+Run the Ansible ping module:
+
+```bash
+ansible -i ~/ansible-lab/inventory workers -m ping
+```
+
+Expected result:
 
 ```text
 worker1 | SUCCESS => {
@@ -299,368 +151,130 @@ worker2 | SUCCESS => {
 }
 ```
 
----
-
-# Check the Ansible User
-
-Run:
+Run the test playbook:
 
 ```bash
-ansible workers -a "whoami"
+ansible-playbook \
+    -i ~/ansible-lab/inventory \
+    ~/ansible-lab/test-lab.yml
 ```
 
-Expected:
+## SSH Key
 
-```text
-worker1 | CHANGED | rc=0 >>
-nawab
-
-worker2 | CHANGED | rc=0 >>
-nawab
-```
-
-Replace `nawab` with the username that runs the setup script.
-
----
-
-# Check User ID
-
-Run:
-
-```bash
-ansible workers -a "id"
-```
-
-The UID and GID should match the user on the VMware host.
-
-For example:
-
-```text
-uid=1000(nawab) gid=1000(nawab)
-```
-
----
-
-# Test Hostnames
-
-Run:
-
-```bash
-ansible workers -a "hostname"
-```
-
-Expected:
-
-```text
-worker1 | CHANGED | rc=0 >>
-worker1
-
-worker2 | CHANGED | rc=0 >>
-worker2
-```
-
----
-
-# Check Operating System
-
-Run:
-
-```bash
-ansible workers -a "cat /etc/redhat-release"
-```
-
-This should return the CentOS Stream 9 version running inside each container.
-
----
-
-# Run the Test Playbook
-
-Run:
-
-```bash
-ansible-playbook playbooks/test-lab.yml
-```
-
-The playbook:
-
-* Gathers system information.
-* Displays the hostname.
-* Displays the Ansible username.
-* Displays the operating system.
-* Displays the user's UID/GID.
-* Creates a test file.
-* Writes Ansible-generated information into the test file.
-
-Check the file:
-
-```bash
-ansible workers -a "cat /tmp/ansible-lab-test.txt"
-```
-
----
-
-# Check Docker Containers
-
-List running containers:
-
-```bash
-docker ps
-```
-
-Expected containers:
-
-```text
-worker1
-worker2
-```
-
-Check all containers:
-
-```bash
-docker ps -a
-```
-
-Check the Docker network:
-
-```bash
-docker network inspect ansible-lab-net
-```
-
----
-
-# Useful Ansible Commands
-
-Test all workers:
-
-```bash
-ansible workers -m ping
-```
-
-Check the current user:
-
-```bash
-ansible workers -a "whoami"
-```
-
-Check UID/GID:
-
-```bash
-ansible workers -a "id"
-```
-
-Check hostnames:
-
-```bash
-ansible workers -a "hostname"
-```
-
-Check OS:
-
-```bash
-ansible workers -a "cat /etc/redhat-release"
-```
-
-Check disk usage:
-
-```bash
-ansible workers -a "df -h"
-```
-
-Check memory:
-
-```bash
-ansible workers -a "free -m"
-```
-
-Gather Ansible facts:
-
-```bash
-ansible workers -m setup
-```
-
-Run a playbook:
-
-```bash
-ansible-playbook playbooks/test-lab.yml
-```
-
----
-
-# Lab Architecture Details
-
-The Ansible control node runs directly on the VMware CentOS VM.
-
-The managed nodes run as Docker containers on:
-
-```text
-ansible-lab-net
-```
-
-Ansible connects to the containers using their Docker DNS names:
-
-```text
-worker1
-worker2
-```
-
-This avoids hard-coding Docker container IP addresses.
-
-The containers have:
-
-* SSH server
-* Python 3
-* Sudo
-* Ansible-managed user
-* SSH public key authentication
-
-The dynamically detected host user is created inside both containers.
-
-The same UID and GID are used to maintain consistency between the host and containers.
-
-The user is also configured with passwordless sudo inside the containers for Ansible privilege escalation.
-
----
-
-# Security Considerations
-
-This project is intended for a local learning and testing environment.
-
-The Docker containers should not be exposed directly to the public Internet.
-
-The SSH private key generated by the script should never be committed to GitHub.
-
-Never commit:
+The script creates a dedicated SSH key:
 
 ```text
 ~/.ssh/ansible_lab_ed25519
-```
-
-or:
-
-```text
 ~/.ssh/ansible_lab_ed25519.pub
 ```
 
-The `.gitignore` file included in this repository prevents accidental commits of these files.
+These files are intentionally excluded from Git using `.gitignore`.
 
----
+Never commit your private SSH key to GitHub.
 
-# Troubleshooting
+## Generated Files
 
-## Docker Permission Denied
-
-If you see:
+The script creates the following directory:
 
 ```text
-permission denied while trying to connect to the Docker daemon
+~/ansible-lab/
+├── inventory
+├── test-lab.yml
 ```
 
-The setup script automatically adds your user to the Docker group.
+This directory is generated automatically and is excluded from Git.
 
-Log out and log back in, or run:
+## Repository Structure
 
-```bash
-newgrp docker
-```
-
-Then test:
-
-```bash
-docker ps
-```
-
----
-
-## Check Worker Containers
-
-Run:
-
-```bash
-docker ps -a
-```
-
-Check worker1 logs:
-
-```bash
-docker logs worker1
-```
-
-Check worker2 logs:
-
-```bash
-docker logs worker2
-```
-
----
-
-## Test SSH Manually
-
-Replace `<user>` with the user who executed the setup script.
-
-```bash
-ssh -i ~/.ssh/ansible_lab_ed25519 <user>@worker1
-```
-
-For worker2:
-
-```bash
-ssh -i ~/.ssh/ansible_lab_ed25519 <user>@worker2
-```
-
----
-
-## Check Ansible Configuration
-
-Run:
-
-```bash
-ansible --version
-```
-
-Then:
-
-```bash
-ansible-inventory --graph
-```
-
-Expected:
+The GitHub repository contains only the files required to reproduce the lab:
 
 ```text
-@all:
-  |--@ungrouped:
-  |--@workers:
-  |  |--worker1
-  |  |--worker2
+ansible-3-node-docker-lab/
+├── setup-ansible-lab.sh
+├── README.md
+└── .gitignore
 ```
 
----
+Generated files and credentials are intentionally excluded.
 
-# Future Improvements
+## Re-running the Script
 
-Potential improvements include:
+The script is designed to be re-runnable.
 
-* Add a dedicated `cleanup.sh` script.
-* Add multiple Ansible playbooks.
-* Add Ansible roles.
-* Add Ansible Vault.
-* Add Docker Compose support.
-* Add Molecule testing.
-* Add GitHub Actions CI.
-* Add additional CentOS/RHEL worker nodes.
-* Add a private Docker registry.
-* Add monitoring.
-* Add Jenkins or GitLab CI.
-* Add Kubernetes-related Ansible exercises.
+Simply execute:
 
----
+```bash
+./setup-ansible-lab.sh
+```
 
-# Author
+Existing Docker containers, the Docker network, and the SSH key are reused where possible.
 
-Created as a local Ansible learning and practice lab.
+## Cleanup
+
+To remove the lab containers:
+
+```bash
+sudo docker rm -f worker1 worker2
+```
+
+Remove the Docker network:
+
+```bash
+sudo docker network rm ansible-lab-net
+```
+
+Remove the generated Ansible lab:
+
+```bash
+rm -rf ~/ansible-lab
+```
+
+The dedicated SSH key can also be removed if required:
+
+```bash
+rm -f ~/.ssh/ansible_lab_ed25519
+rm -f ~/.ssh/ansible_lab_ed25519.pub
+```
+
+## Learning Objectives
+
+This lab can be used to practice:
+
+* Ansible inventory management
+* SSH-based Ansible connectivity
+* Ansible ad-hoc commands
+* Ansible modules
+* Ansible playbooks
+* Privilege escalation with `become`
+* Variables
+* Handlers
+* Templates
+* Roles
+* Package management
+* Service management
+* Linux configuration management
+* Docker networking
+* Container-based infrastructure labs
+
+## Security Notes
+
+This is a local learning environment.
+
+The lab uses:
+
+```text
+NOPASSWD sudo
+```
+
+for the Ansible user inside the disposable worker containers.
+
+SSH host-key checking is disabled for the lab because the worker IP addresses are dynamically assigned and the containers are disposable.
+
+Do not copy these security settings directly into production environments without evaluating the security implications.
 
 ## License
 
-This project is provided for educational and lab purposes.
+This project is intended for learning, experimentation, and Ansible practice.
 
 ```
 ```
