@@ -1,262 +1,149 @@
-```bash
 #!/usr/bin/env bash
-
-set -Eeuo pipefail
 
 # ============================================================
 # 3-Node Ansible Lab
 #
 # Architecture:
 #
-#   VMware CentOS VM
+#   VMware CentOS Stream 9 VM
+#   │
 #   └── Current Linux User
+#       │
 #       └── Ansible Control Node
-#
-#       Docker Network
-#       ├── worker1 (CentOS Stream 9)
-#       └── worker2 (CentOS Stream 9)
-#
-# IMPORTANT:
-#   The user running this script is automatically created
-#   inside both worker containers.
-#
-# Example:
-#
-#   Host user: nawab
-#
-#   VMware VM
-#   └── nawab
-#       ├── Ansible Control Node
-#       ├── worker1 -> nawab
-#       └── worker2 -> nawab
-#
-# Run:
-#   ./setup-ansible-lab.sh
+#           │
+#           └── Docker Network
+#               ├── worker1 - CentOS Stream 9
+#               └── worker2 - CentOS Stream 9
 #
 # Requirements:
-#   - CentOS Stream 9 / RHEL 9 compatible host
-#   - User must have sudo privileges
+#   - CentOS Stream 9 host
+#   - User with sudo privileges
 #   - Internet connectivity
 #
-# No hard-coded:
-#   - Username
-#   - Home directory
-#   - Host IP
-#   - Container IP
+# The current Linux user is automatically used as the
+# Ansible user on both worker containers.
+#
 # ============================================================
 
+set -Eeuo pipefail
 
 # ------------------------------------------------------------
 # Configuration
 # ------------------------------------------------------------
 
-LAB_NAME="ansible-lab"
+ANSIBLE_USER="${USER}"
+HOME_DIR="${HOME}"
 
-NETWORK_NAME="ansible-lab-net"
+LAB_DIR="${HOME_DIR}/ansible-lab"
 
 WORKER1="worker1"
 WORKER2="worker2"
 
-IMAGE_NAME="ansible-centos-worker:latest"
+DOCKER_NETWORK="ansible-lab-net"
 
-ANSIBLE_USER=""
+CENTOS_IMAGE="quay.io/centos/centos:stream9"
 
-ANSIBLE_HOME=""
+SSH_DIR="${HOME_DIR}/.ssh"
+SSH_PRIVATE_KEY="${SSH_DIR}/ansible_lab_ed25519"
+SSH_PUBLIC_KEY="${SSH_PRIVATE_KEY}.pub"
 
-ANSIBLE_UID=""
+INVENTORY_FILE="${LAB_DIR}/inventory"
+TEST_PLAYBOOK="${LAB_DIR}/test-lab.yml"
 
-ANSIBLE_GID=""
-
-LAB_DIR=""
-
-SSH_DIR=""
-
-SSH_KEY=""
+SUDO="sudo"
 
 
 # ------------------------------------------------------------
-# Colors
-# ------------------------------------------------------------
-
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m'
-
-
-# ------------------------------------------------------------
-# Functions
+# Logging
 # ------------------------------------------------------------
 
 log() {
-    echo -e "${GREEN}[INFO]${NC} $1"
+    echo "[INFO] $*"
 }
 
 warn() {
-    echo -e "${YELLOW}[WARN]${NC} $1"
+    echo "[WARNING] $*" >&2
 }
 
 error() {
-    echo -e "${RED}[ERROR]${NC} $1"
+    echo "[ERROR] $*" >&2
 }
 
-cleanup_on_error() {
 
+# ------------------------------------------------------------
+# Error handling
+# ------------------------------------------------------------
+
+on_error() {
     error "Setup failed."
-
     echo
     echo "Check the error above and re-run the script."
-    echo
-
 }
 
-trap cleanup_on_error ERR
+trap on_error ERR
 
 
 # ------------------------------------------------------------
-# Detect current user
-# ------------------------------------------------------------
-
-if [[ -n "${SUDO_USER:-}" ]]; then
-
-    ANSIBLE_USER="${SUDO_USER}"
-
-else
-
-    ANSIBLE_USER="$(id -un)"
-
-fi
-
-
-# ------------------------------------------------------------
-# Validate username
-# ------------------------------------------------------------
-
-if [[ -z "${ANSIBLE_USER}" ]]; then
-
-    error "Unable to determine the current user."
-
-    exit 1
-
-fi
-
-
-# ------------------------------------------------------------
-# Detect user information
-# ------------------------------------------------------------
-
-ANSIBLE_HOME="$(getent passwd "${ANSIBLE_USER}" | cut -d: -f6)"
-
-ANSIBLE_UID="$(id -u "${ANSIBLE_USER}")"
-
-ANSIBLE_GID="$(id -g "${ANSIBLE_USER}")"
-
-
-if [[ -z "${ANSIBLE_HOME}" ]]; then
-
-    error "Unable to determine home directory for user: ${ANSIBLE_USER}"
-
-    exit 1
-
-fi
-
-
-# ------------------------------------------------------------
-# Lab paths
-# ------------------------------------------------------------
-
-LAB_DIR="${ANSIBLE_HOME}/${LAB_NAME}"
-
-SSH_DIR="${ANSIBLE_HOME}/.ssh"
-
-SSH_KEY="${SSH_DIR}/ansible_lab_ed25519"
-
-
-# ------------------------------------------------------------
-# Sudo configuration
-# ------------------------------------------------------------
-
-if [[ "${EUID}" -eq 0 ]]; then
-
-    SUDO=""
-
-else
-
-    SUDO="sudo"
-
-fi
-
-
-# ------------------------------------------------------------
-# Header
+# Banner
 # ------------------------------------------------------------
 
 echo
 echo "============================================================"
-echo "       3-Node Ansible Lab Setup"
+echo "          3-NODE ANSIBLE LAB SETUP"
 echo "============================================================"
 echo
 echo "Ansible User        : ${ANSIBLE_USER}"
-echo "User UID            : ${ANSIBLE_UID}"
-echo "User GID            : ${ANSIBLE_GID}"
-echo "Home Directory      : ${ANSIBLE_HOME}"
+echo "Home Directory      : ${HOME_DIR}"
 echo "Lab Directory       : ${LAB_DIR}"
 echo "Worker 1            : ${WORKER1}"
 echo "Worker 2            : ${WORKER2}"
-echo "Docker Network      : ${NETWORK_NAME}"
+echo "Docker Network      : ${DOCKER_NETWORK}"
 echo
 echo "============================================================"
 echo
 
 
 # ------------------------------------------------------------
-# Verify sudo access
+# Validate execution user
+# ------------------------------------------------------------
+
+if [[ "${ANSIBLE_USER}" == "root" ]]; then
+    error "Do not run this script as root."
+    error "Run it as a normal user with sudo privileges."
+    exit 1
+fi
+
+
+# ------------------------------------------------------------
+# Check sudo
 # ------------------------------------------------------------
 
 log "Checking sudo privileges..."
 
-if [[ -n "${SUDO}" ]]; then
-
-    if ! sudo -n true 2>/dev/null; then
-
-        echo
-        warn "This script requires sudo privileges."
-        echo "You may be prompted for your sudo password."
-        echo
-
-        sudo -v
-
-    fi
-
-fi
+${SUDO} -v
 
 
 # ------------------------------------------------------------
-# Verify operating system
+# Check OS
 # ------------------------------------------------------------
 
 log "Checking operating system..."
 
 if [[ ! -f /etc/os-release ]]; then
-
-    error "/etc/os-release not found."
-
+    error "Cannot determine operating system."
     exit 1
-
 fi
 
 source /etc/os-release
 
 echo "Detected OS: ${PRETTY_NAME}"
 
-echo
-
 
 # ------------------------------------------------------------
-# Install required packages
+# Install host dependencies
 # ------------------------------------------------------------
 
-log "Installing required packages..."
+log "Installing required host packages..."
 
 ${SUDO} dnf install -y \
     dnf-plugins-core \
@@ -265,80 +152,9 @@ ${SUDO} dnf install -y \
     python3 \
     python3-pip \
     git \
-    curl \
     wget \
-    ca-certificates
-
-
-# ------------------------------------------------------------
-# Install Docker
-# ------------------------------------------------------------
-
-log "Checking Docker installation..."
-
-if ! command -v docker >/dev/null 2>&1; then
-
-    log "Docker not found. Installing Docker..."
-
-    ${SUDO} dnf config-manager \
-        --add-repo \
-        https://download.docker.com/linux/centos/docker-ce.repo
-
-    ${SUDO} dnf install -y \
-        docker-ce \
-        docker-ce-cli \
-        containerd.io \
-        docker-buildx-plugin \
-        docker-compose-plugin
-
-else
-
-    log "Docker is already installed."
-
-fi
-
-
-# ------------------------------------------------------------
-# Enable Docker
-# ------------------------------------------------------------
-
-log "Starting Docker service..."
-
-${SUDO} systemctl enable --now docker
-
-
-# ------------------------------------------------------------
-# Add current user to Docker group
-# ------------------------------------------------------------
-
-log "Configuring Docker permissions..."
-
-if ! id -nG "${ANSIBLE_USER}" | grep -qw docker; then
-
-    ${SUDO} usermod -aG docker "${ANSIBLE_USER}"
-
-    warn "User ${ANSIBLE_USER} was added to the docker group."
-
-    warn "The current shell may not have the new group membership."
-
-fi
-
-
-# ------------------------------------------------------------
-# Select Docker command
-# ------------------------------------------------------------
-
-if docker info >/dev/null 2>&1; then
-
-    DOCKER="docker"
-
-else
-
-    DOCKER="${SUDO} docker"
-
-    log "Using sudo for Docker commands."
-
-fi
+    ca-certificates \
+    curl
 
 
 # ------------------------------------------------------------
@@ -353,78 +169,182 @@ if ! command -v ansible >/dev/null 2>&1; then
 
     ${SUDO} dnf install -y ansible-core
 
-else
+fi
 
-    log "Ansible is already installed."
+
+if ! command -v ansible >/dev/null 2>&1; then
+    error "Ansible installation failed."
+    exit 1
+fi
+
+log "Ansible version:"
+ansible --version | head -1
+
+
+# ------------------------------------------------------------
+# Docker / Podman detection
+# ------------------------------------------------------------
+
+log "Checking container runtime..."
+
+#
+# If podman-docker exists, /usr/bin/docker may point to Podman.
+# This lab requires real Docker Engine because we depend on
+# Docker networking and the Docker daemon.
+#
+
+if rpm -q podman-docker >/dev/null 2>&1; then
+
+    if ! systemctl list-unit-files 2>/dev/null |
+        grep -q '^docker.service'; then
+
+        warn "podman-docker compatibility package detected."
+        warn "Removing podman-docker before installing Docker Engine."
+
+        ${SUDO} dnf remove -y podman-docker
+
+    fi
 
 fi
 
 
 # ------------------------------------------------------------
-# Display versions
+# Install Docker Engine
 # ------------------------------------------------------------
 
-echo
+if ! systemctl list-unit-files 2>/dev/null |
+    grep -q '^docker.service'; then
 
-log "Installed versions:"
+    log "Docker Engine not installed."
 
-${DOCKER} --version
+    log "Adding Docker CE repository..."
 
-ansible --version | head -n 1
+    ${SUDO} dnf config-manager \
+        --add-repo \
+        https://download.docker.com/linux/centos/docker-ce.repo
 
-python3 --version
+    log "Installing Docker Engine..."
 
-echo
+    ${SUDO} dnf install -y \
+        docker-ce \
+        docker-ce-cli \
+        containerd.io \
+        docker-buildx-plugin \
+        docker-compose-plugin
+
+else
+
+    log "Docker Engine already installed."
+
+fi
 
 
 # ------------------------------------------------------------
-# Create lab directory
+# Start Docker
 # ------------------------------------------------------------
 
-log "Creating lab directory..."
+log "Starting Docker service..."
+
+${SUDO} systemctl enable --now docker
+
+
+if ! ${SUDO} systemctl is-active --quiet docker; then
+    error "Docker service is not running."
+    exit 1
+fi
+
+log "Docker service is running."
+
+
+# ------------------------------------------------------------
+# Configure Docker group
+# ------------------------------------------------------------
+
+log "Configuring Docker permissions..."
+
+if ! getent group docker >/dev/null 2>&1; then
+    ${SUDO} groupadd docker
+fi
+
+if ! id -nG "${ANSIBLE_USER}" | grep -qw docker; then
+
+    ${SUDO} usermod -aG docker "${ANSIBLE_USER}"
+
+    warn "${ANSIBLE_USER} was added to the docker group."
+    warn "This script will continue using sudo docker commands."
+
+fi
+
+
+# ------------------------------------------------------------
+# Verify Docker
+# ------------------------------------------------------------
+
+log "Testing Docker..."
+
+${SUDO} docker version >/dev/null
+
+log "Docker is working."
+
+
+# ------------------------------------------------------------
+# Create lab directories
+# ------------------------------------------------------------
+
+log "Creating lab directories..."
 
 mkdir -p "${LAB_DIR}"
 
-mkdir -p "${LAB_DIR}/playbooks"
+chown -R \
+    "${ANSIBLE_USER}:${ANSIBLE_USER}" \
+    "${LAB_DIR}"
+
+
+# ------------------------------------------------------------
+# Configure SSH key
+# ------------------------------------------------------------
+
+log "Configuring Ansible SSH key..."
 
 mkdir -p "${SSH_DIR}"
 
 chmod 700 "${SSH_DIR}"
 
 
-# ------------------------------------------------------------
-# Generate Ansible SSH key
-# ------------------------------------------------------------
+if [[ ! -f "${SSH_PRIVATE_KEY}" ]]; then
 
-log "Checking Ansible SSH key..."
-
-if [[ ! -f "${SSH_KEY}" ]]; then
-
-    log "Generating SSH key..."
+    log "Generating dedicated Ansible lab SSH key..."
 
     ssh-keygen \
         -t ed25519 \
-        -f "${SSH_KEY}" \
+        -f "${SSH_PRIVATE_KEY}" \
         -N "" \
         -C "${ANSIBLE_USER}@ansible-lab"
 
 else
 
-    log "Ansible SSH key already exists."
+    log "Ansible lab SSH key already exists."
 
 fi
+
+
+chmod 600 "${SSH_PRIVATE_KEY}"
+chmod 644 "${SSH_PUBLIC_KEY}"
 
 
 # ------------------------------------------------------------
 # Create Docker network
 # ------------------------------------------------------------
 
-log "Creating Docker network..."
+log "Checking Docker network..."
 
-if ! ${DOCKER} network inspect "${NETWORK_NAME}" >/dev/null 2>&1; then
+if ! ${SUDO} docker network inspect \
+    "${DOCKER_NETWORK}" >/dev/null 2>&1; then
 
-    ${DOCKER} network create \
-        "${NETWORK_NAME}"
+    log "Creating Docker network ${DOCKER_NETWORK}..."
+
+    ${SUDO} docker network create \
+        "${DOCKER_NETWORK}"
 
 else
 
@@ -434,211 +354,183 @@ fi
 
 
 # ------------------------------------------------------------
-# Create Dockerfile
+# Pull CentOS image
 # ------------------------------------------------------------
 
-log "Creating CentOS worker Dockerfile..."
+log "Checking CentOS Stream 9 image..."
 
-cat > "${LAB_DIR}/Dockerfile" <<'EOF'
+if ! ${SUDO} docker image inspect \
+    "${CENTOS_IMAGE}" >/dev/null 2>&1; then
 
-FROM quay.io/centos/centos:stream9
+    log "Pulling ${CENTOS_IMAGE}..."
 
-ENV container=docker
+    ${SUDO} docker pull "${CENTOS_IMAGE}"
 
-RUN dnf -y update && \
-    dnf -y install \
-        openssh-server \
-        openssh-clients \
-        sudo \
-        python3 \
-        python3-pip \
-        procps-ng \
-        iproute \
-        hostname \
-        passwd \
-        vim-minimal \
-        which && \
-    dnf clean all && \
-    rm -rf /var/cache/dnf
+else
 
-RUN mkdir -p /run/sshd
+    log "CentOS Stream 9 image already exists."
 
-RUN ssh-keygen -A
-
-RUN sed -i \
-    's/^#PasswordAuthentication yes/PasswordAuthentication yes/' \
-    /etc/ssh/sshd_config
-
-RUN sed -i \
-    's/^PasswordAuthentication no/PasswordAuthentication yes/' \
-    /etc/ssh/sshd_config
-
-RUN sed -i \
-    's/^#PermitRootLogin prohibit-password/PermitRootLogin no/' \
-    /etc/ssh/sshd_config
-
-EXPOSE 22
-
-CMD ["/usr/sbin/sshd", "-D", "-e"]
-
-EOF
+fi
 
 
 # ------------------------------------------------------------
-# Build worker image
+# Create worker containers
 # ------------------------------------------------------------
 
-log "Building CentOS worker image..."
+create_worker() {
 
-${DOCKER} build \
-    -t "${IMAGE_NAME}" \
-    "${LAB_DIR}"
+    local WORKER="$1"
 
+    if ${SUDO} docker container inspect \
+        "${WORKER}" >/dev/null 2>&1; then
 
-# ------------------------------------------------------------
-# Remove existing containers
-# ------------------------------------------------------------
+        log "${WORKER} already exists."
 
-log "Removing old containers..."
+        if [[ "$(
+            ${SUDO} docker inspect \
+                -f '{{.State.Running}}' \
+                "${WORKER}"
+        )" != "true" ]]; then
 
-${DOCKER} rm -f \
-    "${WORKER1}" \
-    "${WORKER2}" \
-    >/dev/null 2>&1 || true
+            log "Starting ${WORKER}..."
 
+            ${SUDO} docker start \
+                "${WORKER}" >/dev/null
 
-# ------------------------------------------------------------
-# Start Worker 1
-# ------------------------------------------------------------
+        fi
 
-log "Creating ${WORKER1}..."
-
-${DOCKER} run \
-    -d \
-    --name "${WORKER1}" \
-    --hostname "${WORKER1}" \
-    --network "${NETWORK_NAME}" \
-    --restart unless-stopped \
-    "${IMAGE_NAME}"
+        return 0
+    fi
 
 
-# ------------------------------------------------------------
-# Start Worker 2
-# ------------------------------------------------------------
+    log "Creating ${WORKER}..."
 
-log "Creating ${WORKER2}..."
+    ${SUDO} docker run \
+        -d \
+        --name "${WORKER}" \
+        --hostname "${WORKER}" \
+        --network "${DOCKER_NETWORK}" \
+        "${CENTOS_IMAGE}" \
+        /bin/bash -c '
+            while true; do
+                sleep 3600
+            done
+        ' >/dev/null
+}
 
-${DOCKER} run \
-    -d \
-    --name "${WORKER2}" \
-    --hostname "${WORKER2}" \
-    --network "${NETWORK_NAME}" \
-    --restart unless-stopped \
-    "${IMAGE_NAME}"
+
+create_worker "${WORKER1}"
+create_worker "${WORKER2}"
 
 
 # ------------------------------------------------------------
-# Wait for containers
+# Verify workers are running
 # ------------------------------------------------------------
 
-log "Waiting for worker containers..."
-
-sleep 5
-
-
-# ------------------------------------------------------------
-# Create same user inside containers
-# ------------------------------------------------------------
-
-log "Creating Ansible user '${ANSIBLE_USER}' inside worker containers..."
+log "Checking worker containers..."
 
 for WORKER in "${WORKER1}" "${WORKER2}"; do
 
-    log "Configuring user '${ANSIBLE_USER}' on ${WORKER}..."
+    if [[ "$(
+        ${SUDO} docker inspect \
+            -f '{{.State.Running}}' \
+            "${WORKER}"
+    )" != "true" ]]; then
 
-    # Create group with same GID
-    ${DOCKER} exec \
-        "${WORKER}" \
-        bash -c "
-            if ! getent group '${ANSIBLE_USER}' >/dev/null 2>&1; then
-                groupadd -g '${ANSIBLE_GID}' '${ANSIBLE_USER}'
-            fi
-        "
+        error "${WORKER} is not running."
+        exit 1
 
-
-    # Create user with same UID/GID
-    ${DOCKER} exec \
-        "${WORKER}" \
-        bash -c "
-            if ! id '${ANSIBLE_USER}' >/dev/null 2>&1; then
-                useradd \
-                    -u '${ANSIBLE_UID}' \
-                    -g '${ANSIBLE_GID}' \
-                    -m \
-                    -s /bin/bash \
-                    '${ANSIBLE_USER}'
-            fi
-        "
-
-
-    # Configure passwordless sudo
-    ${DOCKER} exec \
-        "${WORKER}" \
-        bash -c "
-            echo '${ANSIBLE_USER} ALL=(ALL) NOPASSWD: ALL' \
-                > /etc/sudoers.d/${ANSIBLE_USER}
-
-            chmod 440 /etc/sudoers.d/${ANSIBLE_USER}
-        "
-
-
-    # Create SSH directory
-    ${DOCKER} exec \
-        "${WORKER}" \
-        bash -c "
-            mkdir -p /home/${ANSIBLE_USER}/.ssh
-
-            chown \
-                '${ANSIBLE_UID}:${ANSIBLE_GID}' \
-                /home/${ANSIBLE_USER}/.ssh
-
-            chmod 700 \
-                /home/${ANSIBLE_USER}/.ssh
-        "
+    fi
 
 done
 
 
 # ------------------------------------------------------------
-# Configure SSH authorized_keys
+# Install worker packages
 # ------------------------------------------------------------
 
-log "Configuring SSH key authentication..."
-
-PUBLIC_KEY="$(cat "${SSH_KEY}.pub")"
-
+log "Installing packages inside worker containers..."
 
 for WORKER in "${WORKER1}" "${WORKER2}"; do
 
-    log "Installing SSH key on ${WORKER}..."
+    log "Configuring ${WORKER}..."
 
-    ${DOCKER} exec \
-        "${WORKER}" \
-        bash -c \
-        "echo '${PUBLIC_KEY}' \
-        > /home/${ANSIBLE_USER}/.ssh/authorized_keys"
+    ${SUDO} docker exec "${WORKER}" \
+        dnf install -y \
+        openssh-server \
+        python3 \
+        sudo \
+        >/dev/null
+
+    ${SUDO} docker exec "${WORKER}" \
+        ssh-keygen -A
+
+    ${SUDO} docker exec "${WORKER}" \
+        mkdir -p /run/sshd
+
+done
 
 
-    ${DOCKER} exec \
-        "${WORKER}" \
-        bash -c \
-        "chown \
-        '${ANSIBLE_UID}:${ANSIBLE_GID}' \
-        /home/${ANSIBLE_USER}/.ssh/authorized_keys"
+# ------------------------------------------------------------
+# Create Ansible user
+# ------------------------------------------------------------
+
+log "Creating Ansible user inside workers..."
+
+for WORKER in "${WORKER1}" "${WORKER2}"; do
+
+    if ! ${SUDO} docker exec "${WORKER}" \
+        id "${ANSIBLE_USER}" >/dev/null 2>&1; then
+
+        log "Creating ${ANSIBLE_USER} on ${WORKER}..."
+
+        ${SUDO} docker exec "${WORKER}" \
+            useradd \
+            -m \
+            -s /bin/bash \
+            "${ANSIBLE_USER}"
+
+    fi
 
 
-    ${DOCKER} exec \
-        "${WORKER}" \
+    ${SUDO} docker exec "${WORKER}" \
+        sh -c \
+        "echo '${ANSIBLE_USER} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/${ANSIBLE_USER}"
+
+    ${SUDO} docker exec "${WORKER}" \
+        chmod 440 \
+        "/etc/sudoers.d/${ANSIBLE_USER}"
+
+done
+
+
+# ------------------------------------------------------------
+# Install SSH public key
+# ------------------------------------------------------------
+
+log "Installing SSH public key..."
+
+PUBLIC_KEY="$(cat "${SSH_PUBLIC_KEY}")"
+
+for WORKER in "${WORKER1}" "${WORKER2}"; do
+
+    ${SUDO} docker exec "${WORKER}" \
+        mkdir -p "/home/${ANSIBLE_USER}/.ssh"
+
+    ${SUDO} docker exec "${WORKER}" \
+        sh -c \
+        "printf '%s\n' '${PUBLIC_KEY}' > /home/${ANSIBLE_USER}/.ssh/authorized_keys"
+
+    ${SUDO} docker exec "${WORKER}" \
+        chown -R \
+        "${ANSIBLE_USER}:${ANSIBLE_USER}" \
+        "/home/${ANSIBLE_USER}/.ssh"
+
+    ${SUDO} docker exec "${WORKER}" \
+        chmod 700 \
+        "/home/${ANSIBLE_USER}/.ssh"
+
+    ${SUDO} docker exec "${WORKER}" \
         chmod 600 \
         "/home/${ANSIBLE_USER}/.ssh/authorized_keys"
 
@@ -646,273 +538,246 @@ done
 
 
 # ------------------------------------------------------------
-# Create Ansible configuration
+# Configure SSH daemon
 # ------------------------------------------------------------
 
-log "Creating Ansible configuration..."
+log "Configuring SSH daemon..."
 
-cat > "${LAB_DIR}/ansible.cfg" <<EOF
+for WORKER in "${WORKER1}" "${WORKER2}"; do
 
-[defaults]
-
-inventory = ${LAB_DIR}/inventory
-
-remote_user = ${ANSIBLE_USER}
-
-private_key_file = ${SSH_KEY}
-
-host_key_checking = False
-
-retry_files_enabled = False
-
-interpreter_python = auto_silent
-
-deprecation_warnings = False
-
-[ssh_connection]
-
-pipelining = True
-
+    ${SUDO} docker exec "${WORKER}" \
+        sh -c '
+cat > /etc/ssh/sshd_config.d/ansible-lab.conf <<EOF
+PubkeyAuthentication yes
+PasswordAuthentication no
+PermitRootLogin no
+UsePAM yes
 EOF
+'
+
+done
 
 
 # ------------------------------------------------------------
-# Create inventory
+# Validate and start SSH daemon
 # ------------------------------------------------------------
 
-log "Creating Ansible inventory..."
+log "Starting SSH services..."
 
-cat > "${LAB_DIR}/inventory" <<EOF
+for WORKER in "${WORKER1}" "${WORKER2}"; do
 
+    log "Validating SSH configuration on ${WORKER}..."
+
+    ${SUDO} docker exec \
+        "${WORKER}" \
+        /usr/sbin/sshd -t
+
+
+    log "Starting SSH daemon on ${WORKER}..."
+
+    ${SUDO} docker exec \
+        "${WORKER}" \
+        /usr/sbin/sshd
+
+done
+
+
+# ------------------------------------------------------------
+# Discover worker IP addresses
+# ------------------------------------------------------------
+
+log "Discovering worker IP addresses..."
+
+WORKER1_IP="$(
+    ${SUDO} docker inspect \
+        -f "{{(index .NetworkSettings.Networks \"${DOCKER_NETWORK}\").IPAddress}}" \
+        "${WORKER1}"
+)"
+
+WORKER2_IP="$(
+    ${SUDO} docker inspect \
+        -f "{{(index .NetworkSettings.Networks \"${DOCKER_NETWORK}\").IPAddress}}" \
+        "${WORKER2}"
+)"
+
+
+if [[ -z "${WORKER1_IP}" || -z "${WORKER2_IP}" ]]; then
+    error "Unable to determine worker IP addresses."
+    exit 1
+fi
+
+
+log "${WORKER1}: ${WORKER1_IP}"
+log "${WORKER2}: ${WORKER2_IP}"
+
+
+# ------------------------------------------------------------
+# Generate Ansible inventory
+# ------------------------------------------------------------
+
+log "Generating Ansible inventory..."
+
+cat > "${INVENTORY_FILE}" <<EOF
 [workers]
 
-worker1 ansible_host=${WORKER1}
-
-worker2 ansible_host=${WORKER2}
-
+${WORKER1} ansible_host=${WORKER1_IP}
+${WORKER2} ansible_host=${WORKER2_IP}
 
 [workers:vars]
 
 ansible_user=${ANSIBLE_USER}
-
 ansible_become=true
-
 ansible_become_method=sudo
-
+ansible_ssh_private_key_file=${SSH_PRIVATE_KEY}
+ansible_ssh_common_args='-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null'
 EOF
+
+
+chmod 600 "${INVENTORY_FILE}"
+
+chown \
+    "${ANSIBLE_USER}:${ANSIBLE_USER}" \
+    "${INVENTORY_FILE}"
+
+
+# ------------------------------------------------------------
+# Test SSH
+#
+# Do not use hostname, ps, pgrep, etc.
+# Minimal CentOS images may not contain them.
+# The "id" command is sufficient to verify authentication.
+# ------------------------------------------------------------
+
+log "Testing SSH connectivity..."
+
+for WORKER_IP in "${WORKER1_IP}" "${WORKER2_IP}"; do
+
+    log "Testing ${ANSIBLE_USER}@${WORKER_IP}..."
+
+    ssh \
+        -i "${SSH_PRIVATE_KEY}" \
+        -o IdentitiesOnly=yes \
+        -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null \
+        -o ConnectTimeout=10 \
+        "${ANSIBLE_USER}@${WORKER_IP}" \
+        "id"
+
+done
+
+
+# ------------------------------------------------------------
+# Test Ansible
+# ------------------------------------------------------------
+
+log "Testing Ansible connectivity..."
+
+ansible \
+    -i "${INVENTORY_FILE}" \
+    workers \
+    -m ping
 
 
 # ------------------------------------------------------------
 # Create test playbook
 # ------------------------------------------------------------
 
-log "Creating test playbook..."
+log "Creating Ansible test playbook..."
 
-cat > "${LAB_DIR}/playbooks/test-lab.yml" <<EOF
-
+cat > "${TEST_PLAYBOOK}" <<EOF
 ---
-- name: Test Ansible Lab
+- name: Test Ansible 3-Node Lab
   hosts: workers
   become: true
 
   tasks:
 
-    - name: Gather system information
-      ansible.builtin.setup:
-
-    - name: Display hostname
-      ansible.builtin.debug:
-        msg: "Hostname: {{ ansible_hostname }}"
-
-    - name: Display Ansible user
-      ansible.builtin.debug:
-        msg: "Ansible User: ${ANSIBLE_USER}"
-
-    - name: Display operating system
-      ansible.builtin.debug:
-        msg: "Operating System: {{ ansible_distribution }} {{ ansible_distribution_version }}"
-
-    - name: Display user ID
+    - name: Verify worker identity
       ansible.builtin.command:
-        cmd: id ${ANSIBLE_USER}
-      register: user_info
+        cmd: id
+      register: identity_output
       changed_when: false
 
-    - name: Show user information
+    - name: Display worker identity
       ansible.builtin.debug:
-        var: user_info.stdout
+        msg: "{{ identity_output.stdout }}"
 
-    - name: Create Ansible lab test file
-      ansible.builtin.file:
-        path: /tmp/ansible-lab-test.txt
-        state: touch
-        mode: '0644'
+    - name: Verify Python
+      ansible.builtin.command:
+        cmd: python3 --version
+      register: python_output
+      changed_when: false
 
-    - name: Write test message
-      ansible.builtin.copy:
-        content: |
-          This file was created by Ansible.
-
-          Managed node: {{ ansible_hostname }}
-
-          Ansible User: ${ANSIBLE_USER}
-
-          Distribution: {{ ansible_distribution }}
-
-          Version: {{ ansible_distribution_version }}
-        dest: /tmp/ansible-lab-test.txt
-        mode: '0644'
-
+    - name: Display Python version
+      ansible.builtin.debug:
+        msg: "{{ python_output.stdout }}"
 EOF
 
 
-# ------------------------------------------------------------
-# Set ownership
-# ------------------------------------------------------------
-
-log "Setting lab directory ownership..."
-
-${SUDO} chown \
-    -R "${ANSIBLE_USER}:${ANSIBLE_USER}" \
-    "${LAB_DIR}"
-
-
-# ------------------------------------------------------------
-# Test Ansible connectivity
-# ------------------------------------------------------------
-
-echo
-
-log "Testing Ansible connectivity..."
-
-cd "${LAB_DIR}"
-
-ansible workers -m ping
+chown \
+    "${ANSIBLE_USER}:${ANSIBLE_USER}" \
+    "${TEST_PLAYBOOK}"
 
 
 # ------------------------------------------------------------
 # Run test playbook
 # ------------------------------------------------------------
 
-echo
-
-log "Running test playbook..."
+log "Running Ansible test playbook..."
 
 ansible-playbook \
-    "${LAB_DIR}/playbooks/test-lab.yml"
+    -i "${INVENTORY_FILE}" \
+    "${TEST_PLAYBOOK}"
 
 
 # ------------------------------------------------------------
-# Final output
+# Final summary
 # ------------------------------------------------------------
 
-echo
+trap - ERR
 
+echo
 echo "============================================================"
-echo -e "${GREEN}      ANSIBLE LAB SETUP COMPLETED SUCCESSFULLY${NC}"
+echo "       ANSIBLE LAB SETUP COMPLETED SUCCESSFULLY"
+echo "============================================================"
+echo
+echo "CONTROL NODE"
+echo "------------"
+echo "User       : ${ANSIBLE_USER}"
+echo "Home       : ${HOME_DIR}"
+echo
+echo "WORKERS"
+echo "-------"
+echo "${WORKER1} : ${WORKER1_IP}"
+echo "${WORKER2} : ${WORKER2_IP}"
+echo
+echo "NETWORK"
+echo "-------"
+echo "${DOCKER_NETWORK}"
+echo
+echo "SSH KEY"
+echo "-------"
+echo "${SSH_PRIVATE_KEY}"
+echo
+echo "INVENTORY"
+echo "---------"
+echo "${INVENTORY_FILE}"
+echo
+echo "TEST PLAYBOOK"
+echo "-------------"
+echo "${TEST_PLAYBOOK}"
+echo
+echo "USEFUL COMMANDS"
+echo "---------------"
+echo
+echo "ansible -i ${INVENTORY_FILE} workers -m ping"
+echo
+echo "ansible-playbook -i ${INVENTORY_FILE} ${TEST_PLAYBOOK}"
+echo
+echo "sudo docker ps"
+echo
 echo "============================================================"
 echo
 
-echo "Control Node:"
-echo "  VMware CentOS VM"
-
-echo
-
-echo "Ansible User:"
-echo "  ${ANSIBLE_USER}"
-
-echo
-
-echo "User UID:"
-echo "  ${ANSIBLE_UID}"
-
-echo
-
-echo "User GID:"
-echo "  ${ANSIBLE_GID}"
-
-echo
-
-echo "Lab Directory:"
-echo "  ${LAB_DIR}"
-
-echo
-
-echo "Worker Nodes:"
-echo "  ${WORKER1}"
-echo "  ${WORKER2}"
-
-echo
-
-echo "Docker Network:"
-echo "  ${NETWORK_NAME}"
-
-echo
-
-echo "SSH Key:"
-echo "  ${SSH_KEY}"
-
-echo
-
-echo "Ansible Inventory:"
-echo "  ${LAB_DIR}/inventory"
-
-echo
-
-echo "Ansible Configuration:"
-echo "  ${LAB_DIR}/ansible.cfg"
-
-echo
-
-echo "Test Playbook:"
-echo "  ${LAB_DIR}/playbooks/test-lab.yml"
-
-echo
-
-echo "============================================================"
-echo "Useful Commands"
-echo "============================================================"
-
-echo
-
-echo "cd ${LAB_DIR}"
-
-echo
-
-echo "Test connectivity:"
-echo "ansible workers -m ping"
-
-echo
-
-echo "Check hostnames:"
-echo "ansible workers -a 'hostname'"
-
-echo
-
-echo "Check current Ansible user:"
-echo "ansible workers -a 'whoami'"
-
-echo
-
-echo "Check user ID:"
-echo "ansible workers -a 'id ${ANSIBLE_USER}'"
-
-echo
-
-echo "Check OS:"
-echo "ansible workers -a 'cat /etc/redhat-release'"
-
-echo
-
-echo "Run playbook:"
-echo "ansible-playbook playbooks/test-lab.yml"
-
-echo
-
-echo "List containers:"
-echo "${DOCKER} ps"
-
-echo
-
-echo "============================================================"
+exit 0
 ```
